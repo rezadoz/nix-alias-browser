@@ -2,12 +2,21 @@
   lib,
   buildGoModule,
   version ? "0.1.0",
-  src ? ./.,
 }:
 
 buildGoModule {
   pname = "nix-alias-browser";
-  inherit version src;
+  inherit version;
+
+  # Only the Go sources, so README or flake edits don't trigger a rebuild.
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [
+      ./go.mod
+      ./go.sum
+      (lib.fileset.fileFilter (file: file.hasExt "go") ./.)
+    ];
+  };
 
   # After changing go.mod/go.sum: set to lib.fakeHash, run `nix build`,
   # and paste the "got:" hash from the error here.
