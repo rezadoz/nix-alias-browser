@@ -1,0 +1,1136 @@
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..a17d58d
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,3 @@
++# built binary
++/jogger
++*.tmp
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..54c4963
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,222 @@
++# jogger
++
++A searchable TUI for the shell aliases in your NixOS and Home Manager config.
++
++You wrote dozens of `shellAliases` months ago and can't remember half of them.
++jogger finds them in your `.nix` files, lists each alias with its command and a
++description you can write yourself, and lets you pick one by typing a few
++letters. The picked command lands on your prompt, ready to run or edit.
++
++```
++jogger  12/57  synced: +2 new (gcp, nsu)
++/ git
++ ALIAS          COMMAND                         DESCRIPTION
++ gst            git status                      Show working tree status
++ gcm            git commit -m                   Commit staged changes with an inline message
++ gpf            git push --force-with-lease     Force-push, but abort if the remote has …
++╭──────────────────────────────────────────────────────────────────────────────╮
++│ gst  bash, zsh · /etc/nixos/configuration.nix                                │
++│ → git status                                                                 │
++│ Show working tree status                                                     │
++╰──────────────────────────────────────────────────────────────────────────────╯
++enter paste • ctrl+e edit & run • ↑/↓ pgup/pgdn • tab show disabled • esc clear/quit
++```
++
++## Where it looks
++
++On every run jogger searches `/etc/nixos` and your home directory (5 levels
++deep) for `.nix` files that set any of these:
++
++| Option                                 | From         | Shell        |
++| -------------------------------------- | ------------ | ------------ |
++| `environment.shellAliases`             | NixOS        | all          |
++| `programs.bash.shellAliases`           | NixOS / HM   | bash         |
++| `programs.zsh.shellAliases`            | NixOS / HM   | zsh          |
++| `programs.fish.shellAliases`           | NixOS / HM   | fish         |
++| `programs.fish.shellAbbrs`             | Home Manager | fish         |
++| `programs.nushell.shellAliases`        | Home Manager | nushell      |
++| `home.shellAliases`                    | Home Manager | all          |
++
++Any way of writing these works:
++
++```nix
++programs.zsh.shellAliases = { ll = "ls -lah"; };
++
++programs.zsh = {
++  shellAliases = lib.mkForce {
++    # --- Git ---            <- becomes the category
++    gst = "git status";      # becomes the description
++    #gp = "git push";        <- commented out: shown with tab
++  };
++};
++
++programs.zsh.shellAliases.dl = "cd ~/Downloads";
++
++programs.bash.shellAliases = import ./aliases.nix;
++```
++
++In your home directory, hidden directories are skipped except `~/.config`,
++`~/.dotfiles`, `~/.nixos` and a few other usual config locations; so are
++`node_modules`, `target`, `vendor`, `result*` and Nix store links. A config
++directory reached by two paths (say `/etc/nixos` symlinked to
++`~/nixos-config`) is read once.
++
++If the same alias is defined identically for several shells it shows up once,
++labelled with all of them. If definitions differ, the first file found wins
++(`/etc/nixos` before your home directory).
++
++Check what it found with:
++
++```sh
++jogger -sources
++```
++
++## Install
++
++Build it with Go (1.24 or newer; it fetches a newer toolchain if `go.mod`
++asks for one):
++
++```sh
++nix shell nixpkgs#go -c go build -o jogger .
++install -Dm755 jogger ~/.local/bin/jogger
++```
++
++Then add the shell function for your shell (below) so enter puts the command
++on your prompt.
++
++## Shell setup
++
++A program can't type into its parent shell's prompt. So when you press enter,
++jogger writes the command to the file given with `-out` and exits, and a small
++shell function loads it onto the prompt. Without the function, jogger just
++prints the command.
++
++### zsh
++
++```zsh
++jogger() {
++  local tmp=$(mktemp)
++  command jogger -out "$tmp" "$@"
++  [[ -s $tmp ]] && print -z -- "$(<$tmp)"
++  rm -f "$tmp"
++}
++```
++
++### bash
++
++bash has no way to pre-fill the next prompt from a function, so this one
++shows the command in an editable line; press enter to run it.
++
++```bash
++jogger() {
++  local tmp cmd
++  tmp=$(mktemp)
++  command jogger -out "$tmp" "$@"
++  if [[ -s $tmp ]]; then
++    read -r -e -i "$(<"$tmp")" -p '$ ' cmd && history -s -- "$cmd" && eval -- "$cmd"
++  fi
++  rm -f "$tmp"
++}
++```
++
++Or bind it to a key (alt+j here), which drops the command straight onto your
++prompt:
++
++```bash
++__jogger_widget() {
++  local tmp
++  tmp=$(mktemp)
++  command jogger -out "$tmp" </dev/tty >/dev/tty
++  [[ -s $tmp ]] && READLINE_LINE=$(<"$tmp") READLINE_POINT=${#READLINE_LINE}
++  rm -f "$tmp"
++}
++bind -x '"\ej": __jogger_widget'
++```
++
++### fish
++
++```fish
++function __jogger_widget
++    set -l tmp (mktemp)
++    command jogger -out $tmp </dev/tty >/dev/tty
++    if test -s $tmp
++        commandline -r -- (string collect < $tmp)
++    end
++    rm -f $tmp
++    commandline -f repaint
++end
++bind \ej __jogger_widget
++```
++
++### Putting it in your config
++
++Paste the function into the matching init option, for example:
++
++```nix
++# NixOS
++programs.zsh.interactiveShellInit = ''
++  jogger() { ... }
++'';
++
++# Home Manager
++programs.bash.initExtra = ''
++  jogger() { ... }
++'';
++programs.fish.interactiveShellInit = ''
++  function __jogger_widget ... end
++  bind \ej __jogger_widget
++'';
++```
++
++## Descriptions
++
++jogger keeps its list in `~/.config/jogger.toml` and syncs it with your Nix
++files every time it starts. Edit the `description` lines there; everything
++else is overwritten from the Nix files.
++
++```toml
++[[alias]]
++name        = "gst"
++command     = "git status"
++description = "Show working tree status"
++category    = "Git"
++shell       = "bash, zsh"
++source      = "/etc/nixos/configuration.nix"
++```
++
++A new alias starts with its trailing `# comment` from the Nix file as its
++description, or a built-in one for common names (`ll`, `gst`, `nrs`, …), or
++nothing.
++
++## Keys
++
++| Key              | Action                                        |
++| ---------------- | --------------------------------------------- |
++| type             | filter by alias, command, description, shell  |
++| ↑ ↓ / ctrl+p n   | move                                          |
++| pgup pgdn        | move a page                                   |
++| ctrl+home / end  | first / last                                  |
++| enter            | put the command on your prompt                |
++| ctrl+e           | edit the command (add arguments), enter runs it |
++| tab              | show / hide commented-out aliases             |
++| esc              | clear the search, or quit                     |
++| ctrl+c           | quit                                          |
++
++## Flags
++
++| Flag            | Default                  | Meaning                                         |
++| --------------- | ------------------------ | ----------------------------------------------- |
++| `-dirs`         | `/etc/nixos,~`           | comma-separated directories to search           |
++| `-depth`        | `5`                      | how many directories deep to search             |
++| `-nix FILE`     |                          | read this file instead of searching; repeatable |
++| `-config FILE`  | `~/.config/jogger.toml`  | where descriptions are kept                     |
++| `-out FILE`     |                          | write the picked command here, not stdout       |
++| `-sources`      |                          | list the files and alias counts, then exit      |
++
++## Limits
++
++jogger reads Nix files as text; it doesn't evaluate them. Aliases whose
++command is a Nix expression (`"${pkgs.eza}/bin/eza"` works, but
++`lib.concatStringsSep …` or `''multi-line''` strings don't), alias sets built
++with `let` bindings or `//` merges of variables, and configs outside the
++searched directories won't show up. For the last case use `-dirs` or `-nix`.
+diff --git a/main.go b/main.go
+index 55352cc..98a39c4 100644
+--- a/main.go
++++ b/main.go
+@@ -1,26 +1,31 @@
+-// jogger: a searchable, navigable TUI for your shell aliases.
++// jogger: a searchable, navigable TUI for the shell aliases in your NixOS /
++// Home Manager config.
+ //
+-// Aliases are parsed from the shellAliases block in /etc/nixos/zsh.nix and
+-// mirrored into ~/.config/jogger.toml, where you can write your own
++// jogger searches /etc/nixos and your home directory for .nix files that set
++// shellAliases (NixOS or Home Manager, for bash, zsh, fish, nushell, … or all
++// shells via environment/home.shellAliases) or fish shellAbbrs. The aliases
++// are mirrored into ~/.config/jogger.toml, where you can write your own
+ // descriptions. New aliases are picked up automatically on every run.
+ //
+-//	go mod init jogger && go mod tidy
+ //	go run .
+ //
+ // Flags:
+ //
+-//	-nix    path to the Nix file   (default /etc/nixos/zsh.nix)
+-//	-config path to jogger's file  (default ~/.config/jogger.toml)
+-//	-out    file to write the picked command to (default: print it on stdout)
++//	-dirs    comma-separated directories to search (default /etc/nixos,~)
++//	-depth   how many directories deep to search each one (default 5)
++//	-nix     a specific Nix file to read; repeatable; turns off searching
++//	-config  path to jogger's file  (default ~/.config/jogger.toml)
++//	-out     file to write the picked command to (default: print it on stdout)
++//	-sources list the Nix files jogger would read, then exit
+ //
+ // Keys: type to search • ↑/↓ PgUp/PgDn move • enter paste into the shell •
+ // ctrl+e edit command first (e.g. to add arguments), then run • tab show/hide
+ // commented-out aliases • esc clear search / quit • ctrl+c quit.
+ //
+ // Pasting: a program can't type into its parent shell's prompt, so on enter
+-// jogger writes the command to -out and exits. The `jogger` zsh function in
+-// zsh.nix passes a temp file as -out and loads its contents into the next
+-// prompt with `print -z`, ready to run (enter) or edit.
++// jogger writes the command to -out and exits. A small shell function (see
++// README.md for bash, zsh and fish) passes a temp file as -out and loads its
++// contents into the next prompt, ready to run (enter) or edit.
+ package main
+ 
+ import (
+@@ -30,7 +35,6 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
+-	"regexp"
+ 	"sort"
+ 	"strings"
+ 	"syscall"
+@@ -52,6 +56,8 @@ type entry struct {
+ 	Description string `toml:"description"`
+ 	Category    string `toml:"category"`
+ 	Disabled    bool   `toml:"disabled"` // commented out in the Nix file
++	Shell       string `toml:"shell"`    // "zsh", "bash, zsh", … or "" for every shell
++	Source      string `toml:"source"`   // the Nix file it came from
+ }
+ 
+ type storeFile struct {
+@@ -61,173 +67,61 @@ type storeFile struct {
+ // Descriptions used to seed brand-new entries that have none yet. Aliases not
+ // listed here start with an empty description for you to fill in.
+ var defaultDescriptions = map[string]string{
+-	"nrs":      "Rebuild, upgrade inputs, and switch to the new config",
+-	"nrt":      "Build and activate the config without making it the boot default",
+-	"nrb":      "Build the config and set it as the next boot default (no live switch)",
+-	"cfg":      "Open the NixOS config directory in your editor",
+-	"ns":       "Search nixpkgs (stable) for a package",
+-	"nsp":      "Drop into a temporary shell with the given package(s)",
+-	"nsu":      "Search nixpkgs-unstable for a package",
+-	"ngc":      "Delete old generations and garbage-collect the Nix store",
+-	"nlo":      "List packages installed in your Nix profile",
+-	"rebuild":  "Rebuild and switch to the uss-enterprise flake config",
+-	"update":   "Run the system update script in /etc/nixos",
+-	"g":        "Shorthand for git",
+-	"ga":       "Stage specific files",
+-	"gaa":      "Stage all changes (new, modified, deleted)",
+-	"gc":       "Commit staged changes (opens editor)",
+-	"gcm":      "Commit staged changes with an inline message",
+-	"gca":      "Amend the previous commit",
+-	"gco":      "Switch branches or restore files",
+-	"gcb":      "Create and switch to a new branch",
+-	"gd":       "Show unstaged changes",
+-	"gds":      "Show staged changes",
+-	"gl":       "Compact commit graph for the current branch",
+-	"gla":      "Compact commit graph across all branches",
+-	"gp":       "Push commits to the remote",
+-	"gpf":      "Force-push, but abort if the remote has commits you haven't seen",
+-	"gpl":      "Fetch and merge from the remote",
+-	"gst":      "Show working tree status",
+-	"gstash":   "Stash uncommitted changes",
+-	"gpop":     "Reapply the most recent stash and drop it",
+-	"gr":       "List remotes with their URLs",
+-	"grb":      "Rebase the current branch onto another",
+-	"gri":      "Interactive rebase (reorder, squash, edit commits)",
+-	"grs":      "Discard working tree changes to a file",
+-	"grss":     "Unstage a file, keeping its changes",
+-	"gcp":      "Apply a specific commit onto the current branch",
+-	"..":       "Go up one directory",
+-	"...":      "Go up two directories",
+-	"....":     "Go up three directories",
+-	"ll":       "Long listing, all files, human-readable sizes",
+-	"la":       "List all files except . and ..",
+-	"l":        "Columnar listing with type indicators (/ * @)",
+-	"makemine": "Recursively take ownership of a path for your user and group",
+-	"mkdir":    "Create directories, including missing parents",
+-	"cp":       "Copy, prompting before overwrite, with verbose output",
+-	"mv":       "Move/rename, prompting before overwrite, with verbose output",
+-	"rm":       "Remove, prompting for each file, with verbose output",
+-	"df":       "Disk free space, human-readable",
+-	"du":       "Summarized size of a path, human-readable",
+-	"free":     "Memory usage, human-readable",
+-	"grep":     "grep with colored matches",
+-	"p":        "Launch Python 3",
+-	"vi":       "Open Neovim",
+-	"vim":      "Open Neovim",
+-	"v":        "Open Neovim",
+-	"y":        "Open the yazi terminal file manager",
+-	"yz":       "Open the yazi terminal file manager",
+-	"zshrc":    "Edit your zsh config",
+-	"vimrc":    "Edit your Neovim config",
+-
+-	"ssh-ideapad":  "Find ideapad on the LAN and SSH in as nasrin",
+-	"ssh-runabout": "Find runabout on the LAN and SSH in as bryan",
+-}
+-
+-// ---------------------------------------------------------------------------
+-// Nix parsing
+-// ---------------------------------------------------------------------------
+-
+-var (
+-	// `shellAliases = {`, `programs.zsh.shellAliases = lib.mkForce {`, etc.
+-	blockStartRe = regexp.MustCompile(`shellAliases[^=\n]*=[^{\n]*\{`)
+-	// `# --- Git ---`
+-	headerRe = regexp.MustCompile(`^\s*#\s*-{2,}\s*(.*?)\s*-{2,}\s*$`)
+-	// `  gcm = "git commit -m";`  /  `  ".." = "cd ..";`  /  `  #nrs = "...";  # note`
+-	//  1: leading '#' (disabled)  2: quoted name  3: bare name  4: value  5: trailing comment
+-	aliasRe = regexp.MustCompile(
+-		`^\s*(#\s*)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*"((?:[^"\\]|\\.)*)"\s*;\s*(?:#\s*(.*?))?\s*$`)
+-	strLitRe = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+-)
+-
+-// braceDelta returns (#{ - #}) on a line, ignoring string contents and comments.
+-func braceDelta(line string) int {
+-	line = strLitRe.ReplaceAllString(line, `""`)
+-	if i := strings.Index(line, "#"); i >= 0 {
+-		line = line[:i]
+-	}
+-	return strings.Count(line, "{") - strings.Count(line, "}")
+-}
+-
+-func nixUnescape(s string) string {
+-	if !strings.Contains(s, `\`) {
+-		return s
+-	}
+-	var b strings.Builder
+-	for i := 0; i < len(s); i++ {
+-		if s[i] == '\\' && i+1 < len(s) {
+-			i++
+-			switch s[i] {
+-			case 'n':
+-				b.WriteByte('\n')
+-			case 't':
+-				b.WriteByte('\t')
+-			case 'r':
+-				b.WriteByte('\r')
+-			default:
+-				b.WriteByte(s[i])
+-			}
+-			continue
+-		}
+-		b.WriteByte(s[i])
+-	}
+-	return b.String()
+-}
+-
+-// parseNix extracts aliases (active and commented-out) from the shellAliases
+-// block. If no such block exists, the whole file is scanned.
+-func parseNix(src string) []entry {
+-	hasBlock := blockStartRe.MatchString(src)
+-	inBlock := !hasBlock
+-	depth := 0
+-	category := ""
+-
+-	var out []entry
+-	index := map[string]int{}
+-
+-	for _, line := range strings.Split(src, "\n") {
+-		if !inBlock {
+-			if blockStartRe.MatchString(line) {
+-				depth = braceDelta(line)
+-				inBlock = depth > 0
+-				category = ""
+-			}
+-			continue
+-		}
+-
+-		if m := headerRe.FindStringSubmatch(line); m != nil {
+-			category = m[1]
+-		} else if m := aliasRe.FindStringSubmatch(line); m != nil {
+-			name := m[2]
+-			if name == "" {
+-				name = m[3]
+-			}
+-			e := entry{
+-				Name:        name,
+-				Command:     nixUnescape(m[4]),
+-				Description: strings.TrimSpace(m[5]),
+-				Category:    category,
+-				Disabled:    strings.TrimSpace(m[1]) != "",
+-			}
+-			if i, dup := index[name]; dup {
+-				// An active definition beats a commented-out one.
+-				if out[i].Disabled && !e.Disabled {
+-					out[i] = e
+-				}
+-			} else {
+-				index[name] = len(out)
+-				out = append(out, e)
+-			}
+-		}
+-
+-		if hasBlock {
+-			depth += braceDelta(line)
+-			if depth <= 0 {
+-				inBlock = false
+-			}
+-		}
+-	}
+-	return out
++	"nrs":    "Rebuild, upgrade inputs, and switch to the new config",
++	"nrt":    "Build and activate the config without making it the boot default",
++	"nrb":    "Build the config and set it as the next boot default (no live switch)",
++	"cfg":    "Open the NixOS config directory in your editor",
++	"ns":     "Search nixpkgs (stable) for a package",
++	"nsp":    "Drop into a temporary shell with the given package(s)",
++	"nsu":    "Search nixpkgs-unstable for a package",
++	"ngc":    "Delete old generations and garbage-collect the Nix store",
++	"nlo":    "List packages installed in your Nix profile",
++	"g":      "Shorthand for git",
++	"ga":     "Stage specific files",
++	"gaa":    "Stage all changes (new, modified, deleted)",
++	"gc":     "Commit staged changes (opens editor)",
++	"gcm":    "Commit staged changes with an inline message",
++	"gca":    "Amend the previous commit",
++	"gco":    "Switch branches or restore files",
++	"gcb":    "Create and switch to a new branch",
++	"gd":     "Show unstaged changes",
++	"gds":    "Show staged changes",
++	"gl":     "Compact commit graph for the current branch",
++	"gla":    "Compact commit graph across all branches",
++	"gp":     "Push commits to the remote",
++	"gpf":    "Force-push, but abort if the remote has commits you haven't seen",
++	"gpl":    "Fetch and merge from the remote",
++	"gst":    "Show working tree status",
++	"gstash": "Stash uncommitted changes",
++	"gpop":   "Reapply the most recent stash and drop it",
++	"gr":     "List remotes with their URLs",
++	"grb":    "Rebase the current branch onto another",
++	"gri":    "Interactive rebase (reorder, squash, edit commits)",
++	"grs":    "Discard working tree changes to a file",
++	"grss":   "Unstage a file, keeping its changes",
++	"gcp":    "Apply a specific commit onto the current branch",
++	"..":     "Go up one directory",
++	"...":    "Go up two directories",
++	"....":   "Go up three directories",
++	"ll":     "Long listing, all files, human-readable sizes",
++	"la":     "List all files except . and ..",
++	"l":      "Columnar listing with type indicators (/ * @)",
++	"mkdir":  "Create directories, including missing parents",
++	"cp":     "Copy, prompting before overwrite, with verbose output",
++	"mv":     "Move/rename, prompting before overwrite, with verbose output",
++	"rm":     "Remove, prompting for each file, with verbose output",
++	"df":     "Disk free space, human-readable",
++	"du":     "Summarized size of a path, human-readable",
++	"free":   "Memory usage, human-readable",
++	"grep":   "grep with colored matches",
++	"p":      "Launch Python 3",
++	"vi":     "Open Neovim",
++	"vim":    "Open Neovim",
++	"v":      "Open Neovim",
++	"y":      "Open the yazi terminal file manager",
++	"yz":     "Open the yazi terminal file manager",
++	"zshrc":  "Edit your zsh config",
++	"vimrc":  "Edit your Neovim config",
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -284,12 +178,15 @@ func tomlStr(s string) string {
+ 	return b.String()
+ }
+ 
+-func renderStore(entries []entry, nixPath string) string {
++func renderStore(entries []entry, sources []string) string {
+ 	var b strings.Builder
+ 	fmt.Fprintf(&b, "# jogger alias list\n#\n")
+-	fmt.Fprintf(&b, "# Synced from %s every time jogger runs.\n", nixPath)
+-	b.WriteString("# Edit `description` freely. name, command, category and disabled are\n")
+-	b.WriteString("# overwritten from the Nix file, and comments added here are not preserved.\n")
++	b.WriteString("# Synced every time jogger runs from:\n")
++	for _, s := range sources {
++		fmt.Fprintf(&b, "#   %s\n", s)
++	}
++	b.WriteString("#\n# Edit `description` freely. Every other field is overwritten from the\n")
++	b.WriteString("# Nix files, and comments added here are not preserved.\n")
+ 
+ 	last := "\x00"
+ 	for _, e := range entries {
+@@ -306,6 +203,10 @@ func renderStore(entries []entry, nixPath string) string {
+ 		fmt.Fprintf(&b, "command     = %s\n", tomlStr(e.Command))
+ 		fmt.Fprintf(&b, "description = %s\n", tomlStr(e.Description))
+ 		fmt.Fprintf(&b, "category    = %s\n", tomlStr(e.Category))
++		if e.Shell != "" {
++			fmt.Fprintf(&b, "shell       = %s\n", tomlStr(e.Shell))
++		}
++		fmt.Fprintf(&b, "source      = %s\n", tomlStr(e.Source))
+ 		if e.Disabled {
+ 			b.WriteString("disabled    = true\n")
+ 		}
+@@ -347,7 +248,7 @@ func syncEntries(parsed, stored []entry) ([]entry, syncStats) {
+ 	for _, p := range parsed {
+ 		seen[p.Name] = true
+ 		if s, ok := old[p.Name]; ok {
+-			if s.Command != p.Command || s.Category != p.Category || s.Disabled != p.Disabled {
++			if s.Command != p.Command || s.Category != p.Category || s.Disabled != p.Disabled || s.Shell != p.Shell {
+ 				st.updated++
+ 			}
+ 			if strings.TrimSpace(s.Description) != "" {
+@@ -369,20 +270,22 @@ func syncEntries(parsed, stored []entry) ([]entry, syncStats) {
+ 	return out, st
+ }
+ 
+-// load reads the Nix file and jogger.toml, merges them, and writes the result
+-// back if anything changed. It returns the entries to display and a status
+-// message for the header.
+-func load(nixPath, cfgPath string) (entries []entry, msg string, isErr bool) {
++// load reads the Nix files and jogger.toml, merges them, and writes the result
++// back if anything changed. where describes what was searched, for messages.
++// It returns the entries to display and a status message for the header.
++func load(files []string, where, cfgPath string) (entries []entry, msg string, isErr bool) {
+ 	stored, storeErr := readStore(cfgPath)
+ 	created := storeErr == nil && len(stored) == 0
+ 
+-	src, err := os.ReadFile(nixPath)
+-	if err != nil {
+-		return stored, fmt.Sprintf("can't read %s (%v) — showing saved list", nixPath, err), true
++	if len(files) == 0 {
++		return stored, fmt.Sprintf("no Nix files with shellAliases found in %s — showing saved list", where), true
+ 	}
+-	parsed := parseNix(string(src))
++	parsed, sources, readErr := collectAliases(files)
+ 	if len(parsed) == 0 {
+-		return stored, fmt.Sprintf("no aliases found in %s — showing saved list", nixPath), true
++		if readErr != nil {
++			return stored, fmt.Sprintf("%v — showing saved list", readErr), true
++		}
++		return stored, fmt.Sprintf("no aliases found in %s — showing saved list", where), true
+ 	}
+ 
+ 	merged, st := syncEntries(parsed, stored)
+@@ -390,7 +293,7 @@ func load(nixPath, cfgPath string) (entries []entry, msg string, isErr bool) {
+ 	if storeErr != nil {
+ 		return merged, fmt.Sprintf("%s is invalid (%v) — not overwriting it", cfgPath, firstLine(storeErr.Error())), true
+ 	}
+-	if err := writeIfChanged(cfgPath, renderStore(merged, nixPath)); err != nil {
++	if err := writeIfChanged(cfgPath, renderStore(merged, sources)); err != nil {
+ 		return merged, fmt.Sprintf("couldn't write %s: %v", cfgPath, err), true
+ 	}
+ 
+@@ -550,7 +453,7 @@ func (m *model) applyFilter() {
+ 		if e.Disabled && !m.showDisabled {
+ 			continue
+ 		}
+-		hay := strings.ToLower(e.Name + " " + e.Command + " " + e.Description + " " + e.Category)
++		hay := strings.ToLower(e.Name + " " + e.Command + " " + e.Description + " " + e.Category + " " + e.Shell)
+ 		ok := true
+ 		for _, t := range terms {
+ 			if !strings.Contains(hay, t) {
+@@ -737,9 +640,19 @@ func (m model) detailView() string {
+ 	}
+ 
+ 	head := detailName.Render(e.Name)
++	shell := e.Shell
++	if shell == "" {
++		shell = "all shells"
++	}
++	where := shell
++	if e.Source != "" {
++		where += " · " + e.Source
++	}
++	head += countStyle.Render("  " + where)
+ 	if e.Disabled {
+-		head += countStyle.Render("  (commented out in config)")
++		head += countStyle.Render("  (commented out)")
+ 	}
++	head = lipgloss.NewStyle().MaxWidth(inner).Render(head)
+ 	cmd := detailCmd.Width(inner).Render("→ " + e.Command)
+ 
+ 	var desc string
+@@ -829,13 +742,64 @@ func runCommand(cmdline string) {
+ 	os.Exit(1)
+ }
+ 
++// listFlag collects a flag given more than once.
++type listFlag []string
++
++func (l *listFlag) String() string     { return strings.Join(*l, ",") }
++func (l *listFlag) Set(v string) error { *l = append(*l, expandHome(v)); return nil }
++
++// printSources shows which files would be read, for checking discovery.
++func printSources(files []string, where string) {
++	if len(files) == 0 {
++		fmt.Printf("no Nix files with shellAliases/shellAbbrs found in %s\n", where)
++		return
++	}
++	entries, _, _ := collectAliases(files)
++	count := map[string]int{}
++	var order []string
++	for _, e := range entries {
++		if count[e.Source] == 0 {
++			order = append(order, e.Source)
++		}
++		count[e.Source]++
++	}
++	for _, f := range files {
++		if count[f] == 0 {
++			order = append(order, f)
++		}
++	}
++	for _, f := range order {
++		fmt.Printf("%4d  %s\n", count[f], f)
++	}
++}
++
+ func main() {
+-	nixPath := flag.String("nix", "/etc/nixos/zsh.nix", "Nix file containing the shellAliases block")
++	var nixFiles listFlag
++	flag.Var(&nixFiles, "nix", "read this Nix file instead of searching (repeatable)")
++	dirs := flag.String("dirs", "/etc/nixos,~", "comma-separated directories to search for Nix files")
++	depth := flag.Int("depth", 5, "how many directories deep to search")
+ 	cfgPath := flag.String("config", defaultConfigPath(), "jogger's alias/description file")
+ 	outPath := flag.String("out", "", "write the command picked with enter to this file instead of stdout")
++	listSources := flag.Bool("sources", false, "list the Nix files jogger reads and how many aliases each has, then exit")
+ 	flag.Parse()
+ 
+-	all, status, isErr := load(*nixPath, *cfgPath)
++	files, where := []string(nixFiles), strings.Join(nixFiles, ", ")
++	if len(files) == 0 {
++		var roots []string
++		for _, d := range strings.Split(*dirs, ",") {
++			if d = strings.TrimSpace(d); d != "" {
++				roots = append(roots, d)
++			}
++		}
++		files, where = discoverNixFiles(roots, *depth), strings.Join(roots, ", ")
++	}
++
++	if *listSources {
++		printSources(files, where)
++		return
++	}
++
++	all, status, isErr := load(files, where, *cfgPath)
+ 
+ 	final, err := tea.NewProgram(newModel(all, *cfgPath, status, isErr), tea.WithAltScreen()).Run()
+ 	if err != nil {
+diff --git a/nix.go b/nix.go
+new file mode 100644
+index 0000000..a6d14e0
+--- /dev/null
++++ b/nix.go
+@@ -0,0 +1,423 @@
++package main
++
++// Finding Nix files and pulling shell aliases out of them.
++//
++// jogger doesn't evaluate Nix. It scans .nix files for the attribute sets that
++// NixOS and Home Manager use for shell aliases and abbreviations:
++//
++//	environment.shellAliases            (NixOS, all shells)
++//	programs.{bash,zsh,fish}.shellAliases (NixOS)
++//	home.shellAliases                   (Home Manager, all shells)
++//	programs.{bash,zsh,fish,nushell}.shellAliases (Home Manager)
++//	programs.fish.shellAbbrs            (Home Manager)
++//
++// in any of the usual spellings: nested (`programs.zsh = { shellAliases = {`),
++// dotted (`programs.zsh.shellAliases = {`), wrapped (`lib.mkForce {`,
++// `common // {`), one-per-line (`shellAliases.ll = "ls -l";`), or imported
++// from another file (`shellAliases = import ./aliases.nix;`).
++
++import (
++	"io/fs"
++	"os"
++	"path/filepath"
++	"regexp"
++	"sort"
++	"strings"
++)
++
++// ---------------------------------------------------------------------------
++// Discovery
++// ---------------------------------------------------------------------------
++
++const maxNixFileSize = 1 << 20 // skip anything over 1 MiB; it's not a config
++
++// Directories never worth descending into.
++var skipDirs = map[string]bool{
++	"node_modules": true, "target": true, "vendor": true, "dist": true,
++	"build": true, "__pycache__": true, "venv": true,
++	"go":    true, // GOPATH: thousands of files, no shell config
++	"Steam": true, "snap": true,
++}
++
++// Hidden directories that commonly hold Nix configs. Every other dot-directory
++// (.cache, .local, .git, .cargo, …) is skipped.
++var allowHidden = map[string]bool{
++	".config": true, ".dotfiles": true, ".nixos": true, ".nix": true,
++	".nixpkgs": true, ".nix-config": true, ".home-manager": true,
++	"home-manager": true, "nixpkgs": true,
++}
++
++// expandHome turns a leading "~" into the user's home directory.
++func expandHome(p string) string {
++	if p == "~" || strings.HasPrefix(p, "~/") {
++		if home, err := os.UserHomeDir(); err == nil {
++			return filepath.Join(home, strings.TrimPrefix(p, "~"))
++		}
++	}
++	return p
++}
++
++// discoverNixFiles walks each root (up to maxDepth directories deep) and
++// returns the .nix files that mention shellAliases or shellAbbrs. Roots are
++// searched in order and files within a root are sorted, so the result is
++// stable between runs. A file reachable through several paths (e.g. /etc/nixos
++// symlinked to ~/nixos-config) is returned once, under the first path found.
++func discoverNixFiles(roots []string, maxDepth int) []string {
++	seen := map[string]bool{}
++	var out []string
++
++	for _, root := range roots {
++		root = expandHome(root)
++		real, err := filepath.EvalSymlinks(root)
++		if err != nil {
++			continue // missing or unreadable root: nothing to do
++		}
++		var found []string
++		filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
++			if err != nil {
++				if d != nil && d.IsDir() {
++					return fs.SkipDir // permission denied etc.
++				}
++				return nil
++			}
++			rel, _ := filepath.Rel(real, path)
++			depth := 0
++			if rel != "." {
++				depth = strings.Count(rel, string(filepath.Separator)) + 1
++			}
++
++			if d.IsDir() {
++				if path == real {
++					return nil
++				}
++				name := d.Name()
++				if skipDirs[name] || strings.HasPrefix(name, "result") ||
++					(strings.HasPrefix(name, ".") && !allowHidden[name]) ||
++					depth > maxDepth {
++					return fs.SkipDir
++				}
++				return nil
++			}
++			if !strings.HasSuffix(d.Name(), ".nix") {
++				return nil
++			}
++			// Follow file symlinks (but not into the Nix store, which is
++			// read-only build output, not something the user edits).
++			target, err := filepath.EvalSymlinks(path)
++			if err != nil || strings.HasPrefix(target, "/nix/store/") {
++				return nil
++			}
++			info, err := os.Stat(target)
++			if err != nil || !info.Mode().IsRegular() || info.Size() > maxNixFileSize {
++				return nil
++			}
++			if seen[target] {
++				return nil
++			}
++			src, err := os.ReadFile(target)
++			if err != nil || !mentionsAliases(string(src)) {
++				return nil
++			}
++			seen[target] = true
++			// Report the path under the root the user gave, not the resolved one.
++			if r, err := filepath.Rel(real, path); err == nil {
++				path = filepath.Join(root, r)
++			}
++			found = append(found, path)
++			return nil
++		})
++		sort.Strings(found)
++		out = append(out, found...)
++	}
++	return out
++}
++
++func mentionsAliases(src string) bool {
++	return strings.Contains(src, "shellAliases") || strings.Contains(src, "shellAbbrs")
++}
++
++// ---------------------------------------------------------------------------
++// Parsing
++// ---------------------------------------------------------------------------
++
++var (
++	// `shellAliases = {`, `programs.zsh.shellAliases = lib.mkForce {`,
++	// `shellAbbrs = common // {`. Group 1: everything before the keyword.
++	blockStartRe = regexp.MustCompile(`^(.*?)\b(?:shellAliases|shellAbbrs)\s*=[^{\n;]*\{`)
++	// `programs.zsh.shellAliases.ll = "ls -l";`  /  `shellAliases."..." = "cd ..";`
++	//  1: prefix  2: leading '#'  3: quoted name  4: bare name  5: value  6: comment
++	dottedRe = regexp.MustCompile(
++		`^\s*(#\s*)?(.*?)\b(?:shellAliases|shellAbbrs)\.(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*"((?:[^"\\]|\\.)*)"\s*;\s*(?:#\s*(.*?))?\s*$`)
++	// `ll = "ls -l";` anywhere in a line, for one-line blocks
++	//  1: quoted name  2: bare name  3: value
++	inlinePairRe = regexp.MustCompile(`(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*"((?:[^"\\]|\\.)*)"\s*;`)
++	// `shellAliases = import ./aliases.nix;`  1: prefix  2: path
++	importRe = regexp.MustCompile(`^(.*?)\b(?:shellAliases|shellAbbrs)\s*=\s*import\s+(\.{1,2}/[^\s;]+)\s*;`)
++	// `programs.zsh = {`, `zsh = lib.mkIf cfg.enable {`, `"programs" = {`
++	attrOpenRe = regexp.MustCompile(`^\s*("[^"]+"|[A-Za-z_][\w'.-]*)\s*=`)
++	// `# --- Git ---`
++	headerRe = regexp.MustCompile(`^\s*#\s*-{2,}\s*(.*?)\s*-{2,}\s*$`)
++	// `  gcm = "git commit -m";`  /  `  ".." = "cd ..";`  /  `  #nrs = "...";  # note`
++	//  1: leading '#' (disabled)  2: quoted name  3: bare name  4: value  5: trailing comment
++	aliasRe = regexp.MustCompile(
++		`^\s*(#\s*)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*"((?:[^"\\]|\\.)*)"\s*;\s*(?:#\s*(.*?))?\s*$`)
++	strLitRe = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
++)
++
++// Shells jogger knows by name, as they appear in option paths.
++var knownShells = map[string]string{
++	"bash": "bash", "zsh": "zsh", "fish": "fish",
++	"nushell": "nushell", "xonsh": "xonsh", "ion": "ion",
++}
++
++// shellFor picks the shell an alias block belongs to from the attribute path
++// leading up to it (outermost first). The innermost shell name wins; with none
++// (environment.shellAliases, home.shellAliases) the alias applies to every
++// shell and "" is returned. Abbreviations are a fish feature.
++func shellFor(path []string, abbr bool) string {
++	for i := len(path) - 1; i >= 0; i-- {
++		for _, part := range strings.Split(strings.Trim(path[i], `"`), ".") {
++			if s, ok := knownShells[strings.Trim(part, `"`)]; ok {
++				return s
++			}
++		}
++	}
++	if abbr {
++		return "fish"
++	}
++	return ""
++}
++
++// braceDelta returns (#{ - #}) on a line, ignoring string contents and comments.
++func braceDelta(line string) int {
++	line = strLitRe.ReplaceAllString(line, `""`)
++	if i := strings.Index(line, "#"); i >= 0 {
++		line = line[:i]
++	}
++	return strings.Count(line, "{") - strings.Count(line, "}")
++}
++
++func nixUnescape(s string) string {
++	if !strings.Contains(s, `\`) {
++		return s
++	}
++	var b strings.Builder
++	for i := 0; i < len(s); i++ {
++		if s[i] == '\\' && i+1 < len(s) {
++			i++
++			switch s[i] {
++			case 'n':
++				b.WriteByte('\n')
++			case 't':
++				b.WriteByte('\t')
++			case 'r':
++				b.WriteByte('\r')
++			default:
++				b.WriteByte(s[i])
++			}
++			continue
++		}
++		b.WriteByte(s[i])
++	}
++	return b.String()
++}
++
++// nixImport is an alias set that lives in another file
++// (`shellAliases = import ./aliases.nix;`).
++type nixImport struct {
++	path  string
++	shell string
++}
++
++// parseNix extracts aliases (active and commented-out) from every
++// shellAliases/shellAbbrs block in src. With whole set, src is itself an alias
++// set (a file pulled in with `import`) and every line is considered.
++func parseNix(src, source, wholeShell string, whole bool) ([]entry, []nixImport) {
++	type frame struct {
++		name  string
++		level int // depth of the frame's contents
++	}
++	var (
++		stack    []frame
++		depth    int
++		inBlock  = whole
++		blockEnd = -1 // block is over once depth drops to this
++		shell    = wholeShell
++		category string
++		out      []entry
++		imports  []nixImport
++	)
++	path := func(extra string) []string {
++		p := make([]string, 0, len(stack)+1)
++		for _, f := range stack {
++			p = append(p, f.name)
++		}
++		return append(p, extra)
++	}
++	add := func(e entry) {
++		e.Shell, e.Source = shell, source
++		out = append(out, e)
++	}
++
++	for _, line := range strings.Split(src, "\n") {
++		delta := braceDelta(line)
++		before := depth
++
++		switch {
++		case inBlock:
++			if m := headerRe.FindStringSubmatch(line); m != nil {
++				category = m[1]
++			} else if m := aliasRe.FindStringSubmatch(line); m != nil {
++				name := m[2]
++				if name == "" {
++					name = m[3]
++				}
++				add(entry{
++					Name:        name,
++					Command:     nixUnescape(m[4]),
++					Description: strings.TrimSpace(m[5]),
++					Category:    category,
++					Disabled:    strings.TrimSpace(m[1]) != "",
++				})
++			}
++
++		default:
++			trimmed := strings.TrimSpace(line)
++			if m := blockStartRe.FindStringSubmatch(line); m != nil && !strings.HasPrefix(trimmed, "#") {
++				shell = shellFor(path(m[1]), strings.Contains(line, "shellAbbrs"))
++				if delta > 0 {
++					// The block's own brace is the last one opened on this line
++					// (`programs.zsh = { shellAliases = {` opens two).
++					inBlock, blockEnd, category = true, before+delta-1, ""
++				} else {
++					// One-line block: `home.shellAliases = { hm = "…"; };`
++					rest := line[len(m[0]):]
++					for _, p := range inlinePairRe.FindAllStringSubmatch(rest, -1) {
++						name := p[1]
++						if name == "" {
++							name = p[2]
++						}
++						add(entry{Name: name, Command: nixUnescape(p[3])})
++					}
++				}
++			} else if m := dottedRe.FindStringSubmatch(line); m != nil {
++				name := m[3]
++				if name == "" {
++					name = m[4]
++				}
++				shell = shellFor(path(m[2]), strings.Contains(line, "shellAbbrs"))
++				add(entry{
++					Name:        name,
++					Command:     nixUnescape(m[5]),
++					Description: strings.TrimSpace(m[6]),
++					Disabled:    strings.TrimSpace(m[1]) != "",
++				})
++			} else if m := importRe.FindStringSubmatch(line); m != nil && !strings.HasPrefix(trimmed, "#") {
++				imports = append(imports, nixImport{
++					path:  filepath.Join(filepath.Dir(source), m[2]),
++					shell: shellFor(path(m[1]), strings.Contains(line, "shellAbbrs")),
++				})
++			}
++		}
++
++		// Track the attribute path (programs → zsh → …) for shellFor.
++		if delta > 0 && !inBlock {
++			if m := attrOpenRe.FindStringSubmatch(line); m != nil {
++				stack = append(stack, frame{name: m[1], level: before + 1})
++			}
++		}
++		depth += delta
++		for len(stack) > 0 && stack[len(stack)-1].level > depth {
++			stack = stack[:len(stack)-1]
++		}
++		if inBlock && !whole && depth <= blockEnd {
++			inBlock = false
++		}
++	}
++	return out, imports
++}
++
++// collectAliases parses every file (and anything they import) and merges the
++// results by alias name. The same alias defined identically for several
++// shells becomes one entry listing all of them; otherwise the first file wins,
++// except that an active definition beats a commented-out one.
++func collectAliases(files []string) ([]entry, []string, error) {
++	var (
++		out     []entry
++		index   = map[string]int{}
++		parsed  = map[string]bool{}
++		used    []string
++		lastErr error
++	)
++
++	merge := func(e entry) {
++		i, dup := index[e.Name]
++		if !dup {
++			index[e.Name] = len(out)
++			out = append(out, e)
++			return
++		}
++		cur := &out[i]
++		switch {
++		case cur.Disabled && !e.Disabled:
++			*cur = e
++		case cur.Command == e.Command && cur.Disabled == e.Disabled:
++			cur.Shell = mergeShells(cur.Shell, e.Shell)
++		}
++	}
++
++	type job struct {
++		path, shell string
++		whole       bool
++	}
++	queue := make([]job, 0, len(files))
++	for _, f := range files {
++		queue = append(queue, job{path: f})
++	}
++	for len(queue) > 0 {
++		j := queue[0]
++		queue = queue[1:]
++		key := j.path
++		if real, err := filepath.EvalSymlinks(j.path); err == nil {
++			key = real
++		}
++		if parsed[key] {
++			continue
++		}
++		parsed[key] = true
++
++		src, err := os.ReadFile(j.path)
++		if err != nil {
++			lastErr = err
++			continue
++		}
++		entries, imports := parseNix(string(src), j.path, j.shell, j.whole)
++		for _, e := range entries {
++			merge(e)
++		}
++		if len(entries) > 0 {
++			used = append(used, j.path)
++		}
++		for _, im := range imports {
++			queue = append(queue, job{path: im.path, shell: im.shell, whole: true})
++		}
++	}
++	return out, used, lastErr
++}
++
++// mergeShells combines two shell lists ("" means every shell).
++func mergeShells(a, b string) string {
++	if a == "" || b == "" {
++		return ""
++	}
++	set := map[string]bool{}
++	for _, s := range strings.Split(a+", "+b, ", ") {
++		set[s] = true
++	}
++	list := make([]string, 0, len(set))
++	for s := range set {
++		list = append(list, s)
++	}
++	sort.Strings(list)
++	return strings.Join(list, ", ")
++}
