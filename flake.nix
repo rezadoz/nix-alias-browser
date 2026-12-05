@@ -17,7 +17,7 @@
     {
       packages = forAllSystems (pkgs: rec {
         nix-alias-browser = pkgs.callPackage ./package.nix {
-          version = "0.1.0-${self.shortRev or self.dirtyShortRev or "dirty"}";
+          version = "0.1.1-${self.shortRev or self.dirtyShortRev or "dirty"}";
         };
         default = nix-alias-browser;
       });
