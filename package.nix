@@ -20,7 +20,7 @@ buildGoModule {
 
   # After changing go.mod/go.sum: set to lib.fakeHash, run `nix build`,
   # and paste the "got:" hash from the error here.
-  vendorHash = lib.fakeHash;
+  vendorHash = "sha256-By+dEBQld/S9XXdrKqZJbN5XQwB/yoo/byjBZcbcMRY=";
 
   ldflags = [
     "-s"
