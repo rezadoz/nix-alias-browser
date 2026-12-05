@@ -1,3 +1,7 @@
 # built binary
-/jogger
+/nix-alias-browser
 *.tmp
+
+# nix build output
+/result
+/result-*

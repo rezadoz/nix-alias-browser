@@ -1,4 +1,4 @@
-module jogger
+module github.com/rezadoz/nix-alias-browser
 
 go 1.26.7
 

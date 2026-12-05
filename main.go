@@ -1,10 +1,10 @@
-// jogger: a searchable, navigable TUI for the shell aliases in your NixOS /
+// nix-alias-browser: a searchable, navigable TUI for the shell aliases in your NixOS /
 // Home Manager config.
 //
-// jogger searches /etc/nixos and your home directory for .nix files that set
+// nix-alias-browser searches /etc/nixos and your home directory for .nix files that set
 // shellAliases (NixOS or Home Manager, for bash, zsh, fish, nushell, … or all
 // shells via environment/home.shellAliases) or fish shellAbbrs. The aliases
-// are mirrored into ~/.config/jogger.toml, where you can write your own
+// are mirrored into ~/.config/nix-alias-browser.toml, where you can write your own
 // descriptions. New aliases are picked up automatically on every run.
 //
 //	go run .
@@ -14,16 +14,17 @@
 //	-dirs    comma-separated directories to search (default /etc/nixos,~)
 //	-depth   how many directories deep to search each one (default 5)
 //	-nix     a specific Nix file to read; repeatable; turns off searching
-//	-config  path to jogger's file  (default ~/.config/jogger.toml)
+//	-config  path to the alias/description file (default ~/.config/nix-alias-browser.toml)
 //	-out     file to write the picked command to (default: print it on stdout)
-//	-sources list the Nix files jogger would read, then exit
+//	-sources list the Nix files nix-alias-browser would read, then exit
+//	-version print the version and exit
 //
 // Keys: type to search • ↑/↓ PgUp/PgDn move • enter paste into the shell •
 // ctrl+e edit command first (e.g. to add arguments), then run • tab show/hide
 // commented-out aliases • esc clear search / quit • ctrl+c quit.
 //
 // Pasting: a program can't type into its parent shell's prompt, so on enter
-// jogger writes the command to -out and exits. A small shell function (see
+// nix-alias-browser writes the command to -out and exits. A small shell function (see
 // README.md for bash, zsh and fish) passes a temp file as -out and loads its
 // contents into the next prompt, ready to run (enter) or edit.
 package main
@@ -45,6 +46,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
 
 // ---------------------------------------------------------------------------
 // Data
@@ -125,7 +129,7 @@ var defaultDescriptions = map[string]string{
 }
 
 // ---------------------------------------------------------------------------
-// jogger.toml storage + sync
+// nix-alias-browser.toml storage + sync
 // ---------------------------------------------------------------------------
 
 func defaultConfigPath() string {
@@ -133,7 +137,15 @@ func defaultConfigPath() string {
 	if err != nil {
 		dir = filepath.Join(os.Getenv("HOME"), ".config")
 	}
-	return filepath.Join(dir, "jogger.toml")
+	path := filepath.Join(dir, "nix-alias-browser.toml")
+	// Carry over descriptions written before the rename from jogger.
+	old := filepath.Join(dir, "jogger.toml")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(old); err == nil {
+			_ = os.Rename(old, path)
+		}
+	}
+	return path
 }
 
 func readStore(path string) ([]entry, error) {
@@ -180,8 +192,8 @@ func tomlStr(s string) string {
 
 func renderStore(entries []entry, sources []string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# jogger alias list\n#\n")
-	b.WriteString("# Synced every time jogger runs from:\n")
+	fmt.Fprintf(&b, "# nix-alias-browser alias list\n#\n")
+	b.WriteString("# Synced every time nix-alias-browser runs from:\n")
 	for _, s := range sources {
 		fmt.Fprintf(&b, "#   %s\n", s)
 	}
@@ -270,7 +282,7 @@ func syncEntries(parsed, stored []entry) ([]entry, syncStats) {
 	return out, st
 }
 
-// load reads the Nix files and jogger.toml, merges them, and writes the result
+// load reads the Nix files and nix-alias-browser.toml, merges them, and writes the result
 // back if anything changed. where describes what was searched, for messages.
 // It returns the entries to display and a status message for the header.
 func load(files []string, where, cfgPath string) (entries []entry, msg string, isErr bool) {
@@ -672,7 +684,7 @@ func (m model) View() string {
 		}
 	}
 
-	title := titleStyle.Render("jogger") + "  " +
+	title := titleStyle.Render("nix-alias-browser") + "  " +
 		countStyle.Render(fmt.Sprintf("%d/%d", len(m.visible), total))
 	if m.status != "" {
 		st := statusStyle
@@ -718,13 +730,13 @@ func pasteCommand(cmdline, outPath string) {
 		return
 	}
 	if err := os.WriteFile(outPath, []byte(cmdline), 0o600); err != nil {
-		fmt.Fprintln(os.Stderr, "jogger: couldn't write", outPath+":", err)
+		fmt.Fprintln(os.Stderr, "nix-alias-browser: couldn't write", outPath+":", err)
 		fmt.Println(cmdline)
 		os.Exit(1)
 	}
 }
 
-// runCommand replaces the jogger process with `$SHELL -c <cmdline>` so the
+// runCommand replaces the nix-alias-browser process with `$SHELL -c <cmdline>` so the
 // command gets the terminal, signals, and exit code exactly as if typed.
 func runCommand(cmdline string) {
 	shell := os.Getenv("SHELL")
@@ -738,7 +750,7 @@ func runCommand(cmdline string) {
 	}
 	fmt.Fprintf(os.Stderr, "$ %s\n", cmdline)
 	err = syscall.Exec(path, []string{filepath.Base(shell), "-c", cmdline}, os.Environ())
-	fmt.Fprintln(os.Stderr, "jogger: exec failed:", err)
+	fmt.Fprintln(os.Stderr, "nix-alias-browser: exec failed:", err)
 	os.Exit(1)
 }
 
@@ -778,10 +790,16 @@ func main() {
 	flag.Var(&nixFiles, "nix", "read this Nix file instead of searching (repeatable)")
 	dirs := flag.String("dirs", "/etc/nixos,~", "comma-separated directories to search for Nix files")
 	depth := flag.Int("depth", 5, "how many directories deep to search")
-	cfgPath := flag.String("config", defaultConfigPath(), "jogger's alias/description file")
+	cfgPath := flag.String("config", defaultConfigPath(), "nix-alias-browser's alias/description file")
 	outPath := flag.String("out", "", "write the command picked with enter to this file instead of stdout")
-	listSources := flag.Bool("sources", false, "list the Nix files jogger reads and how many aliases each has, then exit")
+	listSources := flag.Bool("sources", false, "list the Nix files nix-alias-browser reads and how many aliases each has, then exit")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("nix-alias-browser", version)
+		return
+	}
 
 	files, where := []string(nixFiles), strings.Join(nixFiles, ", ")
 	if len(files) == 0 {
@@ -803,7 +821,7 @@ func main() {
 
 	final, err := tea.NewProgram(newModel(all, *cfgPath, status, isErr), tea.WithAltScreen()).Run()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "jogger:", err)
+		fmt.Fprintln(os.Stderr, "nix-alias-browser:", err)
 		os.Exit(1)
 	}
 	fm, ok := final.(model)

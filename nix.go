@@ -2,7 +2,7 @@ package main
 
 // Finding Nix files and pulling shell aliases out of them.
 //
-// jogger doesn't evaluate Nix. It scans .nix files for the attribute sets that
+// nix-alias-browser doesn't evaluate Nix. It scans .nix files for the attribute sets that
 // NixOS and Home Manager use for shell aliases and abbreviations:
 //
 //	environment.shellAliases            (NixOS, all shells)
@@ -164,7 +164,7 @@ var (
 	strLitRe = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 )
 
-// Shells jogger knows by name, as they appear in option paths.
+// Shells nix-alias-browser knows by name, as they appear in option paths.
 var knownShells = map[string]string{
 	"bash": "bash", "zsh": "zsh", "fish": "fish",
 	"nushell": "nushell", "xonsh": "xonsh", "ion": "ion",

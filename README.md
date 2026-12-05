@@ -1,14 +1,14 @@
-# jogger
+# nix-alias-browser
 
 A searchable TUI for the shell aliases in your NixOS and Home Manager config.
 
 You wrote dozens of `shellAliases` months ago and can't remember half of them.
-jogger finds them in your `.nix` files, lists each alias with its command and a
+nix-alias-browser finds them in your `.nix` files, lists each alias with its command and a
 description you can write yourself, and lets you pick one by typing a few
 letters. The picked command lands on your prompt, ready to run or edit.
 
 ```
-jogger  12/57  synced: +2 new (gcp, nsu)
+nix-alias-browser  12/57  synced: +2 new (gcp, nsu)
 / git
  ALIAS          COMMAND                         DESCRIPTION
  gst            git status                      Show working tree status
@@ -24,7 +24,7 @@ enter paste • ctrl+e edit & run • ↑/↓ pgup/pgdn • tab show disabled �
 
 ## Where it looks
 
-On every run jogger searches `/etc/nixos` and your home directory (5 levels
+On every run nix-alias-browser searches `/etc/nixos` and your home directory (5 levels
 deep) for `.nix` files that set any of these:
 
 | Option                                 | From         | Shell        |
@@ -68,17 +68,35 @@ labelled with all of them. If definitions differ, the first file found wins
 Check what it found with:
 
 ```sh
-jogger -sources
+nix-alias-browser -sources
 ```
 
 ## Install
 
-Build it with Go (1.24 or newer; it fetches a newer toolchain if `go.mod`
+With Nix flakes, try it without installing:
+
+```sh
+nix run github:rezadoz/nix-alias-browser
+```
+
+Or add it to your NixOS / Home Manager flake:
+
+```nix
+inputs.nix-alias-browser.url = "github:rezadoz/nix-alias-browser";
+
+# then, in a module that receives `inputs`:
+environment.systemPackages = [
+  inputs.nix-alias-browser.packages.${pkgs.stdenv.hostPlatform.system}.default
+];
+# (Home Manager: home.packages = [ ... ];)
+```
+
+Or build it with Go (1.24 or newer; it fetches a newer toolchain if `go.mod`
 asks for one):
 
 ```sh
-nix shell nixpkgs#go -c go build -o jogger .
-install -Dm755 jogger ~/.local/bin/jogger
+nix shell nixpkgs#go -c go build -o nix-alias-browser .
+install -Dm755 nix-alias-browser ~/.local/bin/nix-alias-browser
 ```
 
 Then add the shell function for your shell (below) so enter puts the command
@@ -87,16 +105,16 @@ on your prompt.
 ## Shell setup
 
 A program can't type into its parent shell's prompt. So when you press enter,
-jogger writes the command to the file given with `-out` and exits, and a small
-shell function loads it onto the prompt. Without the function, jogger just
+nix-alias-browser writes the command to the file given with `-out` and exits, and a small
+shell function loads it onto the prompt. Without the function, nix-alias-browser just
 prints the command.
 
 ### zsh
 
 ```zsh
-jogger() {
+nix-alias-browser() {
   local tmp=$(mktemp)
-  command jogger -out "$tmp" "$@"
+  command nix-alias-browser -out "$tmp" "$@"
   [[ -s $tmp ]] && print -z -- "$(<$tmp)"
   rm -f "$tmp"
 }
@@ -108,10 +126,10 @@ bash has no way to pre-fill the next prompt from a function, so this one
 shows the command in an editable line; press enter to run it.
 
 ```bash
-jogger() {
+nix-alias-browser() {
   local tmp cmd
   tmp=$(mktemp)
-  command jogger -out "$tmp" "$@"
+  command nix-alias-browser -out "$tmp" "$@"
   if [[ -s $tmp ]]; then
     read -r -e -i "$(<"$tmp")" -p '$ ' cmd && history -s -- "$cmd" && eval -- "$cmd"
   fi
@@ -123,29 +141,29 @@ Or bind it to a key (alt+j here), which drops the command straight onto your
 prompt:
 
 ```bash
-__jogger_widget() {
+__nix_alias_browser_widget() {
   local tmp
   tmp=$(mktemp)
-  command jogger -out "$tmp" </dev/tty >/dev/tty
+  command nix-alias-browser -out "$tmp" </dev/tty >/dev/tty
   [[ -s $tmp ]] && READLINE_LINE=$(<"$tmp") READLINE_POINT=${#READLINE_LINE}
   rm -f "$tmp"
 }
-bind -x '"\ej": __jogger_widget'
+bind -x '"\ej": __nix_alias_browser_widget'
 ```
 
 ### fish
 
 ```fish
-function __jogger_widget
+function __nix_alias_browser_widget
     set -l tmp (mktemp)
-    command jogger -out $tmp </dev/tty >/dev/tty
+    command nix-alias-browser -out $tmp </dev/tty >/dev/tty
     if test -s $tmp
         commandline -r -- (string collect < $tmp)
     end
     rm -f $tmp
     commandline -f repaint
 end
-bind \ej __jogger_widget
+bind \ej __nix_alias_browser_widget
 ```
 
 ### Putting it in your config
@@ -155,22 +173,22 @@ Paste the function into the matching init option, for example:
 ```nix
 # NixOS
 programs.zsh.interactiveShellInit = ''
-  jogger() { ... }
+  nix-alias-browser() { ... }
 '';
 
 # Home Manager
 programs.bash.initExtra = ''
-  jogger() { ... }
+  nix-alias-browser() { ... }
 '';
 programs.fish.interactiveShellInit = ''
-  function __jogger_widget ... end
-  bind \ej __jogger_widget
+  function __nix_alias_browser_widget ... end
+  bind \ej __nix_alias_browser_widget
 '';
 ```
 
 ## Descriptions
 
-jogger keeps its list in `~/.config/jogger.toml` and syncs it with your Nix
+nix-alias-browser keeps its list in `~/.config/nix-alias-browser.toml` and syncs it with your Nix
 files every time it starts. Edit the `description` lines there; everything
 else is overwritten from the Nix files.
 
@@ -204,19 +222,30 @@ nothing.
 
 ## Flags
 
-| Flag            | Default                  | Meaning                                         |
-| --------------- | ------------------------ | ----------------------------------------------- |
-| `-dirs`         | `/etc/nixos,~`           | comma-separated directories to search           |
-| `-depth`        | `5`                      | how many directories deep to search             |
-| `-nix FILE`     |                          | read this file instead of searching; repeatable |
-| `-config FILE`  | `~/.config/jogger.toml`  | where descriptions are kept                     |
-| `-out FILE`     |                          | write the picked command here, not stdout       |
-| `-sources`      |                          | list the files and alias counts, then exit      |
+| Flag           | Default                            | Meaning                                         |
+| -------------- | ---------------------------------- | ----------------------------------------------- |
+| `-dirs`        | `/etc/nixos,~`                     | comma-separated directories to search           |
+| `-depth`       | `5`                                | how many directories deep to search             |
+| `-nix FILE`    |                                    | read this file instead of searching; repeatable |
+| `-config FILE` | `~/.config/nix-alias-browser.toml` | where descriptions are kept                     |
+| `-out FILE`    |                                    | write the picked command here, not stdout       |
+| `-sources`     |                                    | list the files and alias counts, then exit      |
+| `-version`     |                                    | print the version and exit                      |
 
 ## Limits
 
-jogger reads Nix files as text; it doesn't evaluate them. Aliases whose
+nix-alias-browser reads Nix files as text; it doesn't evaluate them. Aliases whose
 command is a Nix expression (`"${pkgs.eza}/bin/eza"` works, but
 `lib.concatStringsSep …` or `''multi-line''` strings don't), alias sets built
 with `let` bindings or `//` merges of variables, and configs outside the
 searched directories won't show up. For the last case use `-dirs` or `-nix`.
+
+## Upgrading from jogger
+
+This project used to be called jogger. On first run, an existing
+`~/.config/jogger.toml` is moved to `~/.config/nix-alias-browser.toml`, so your
+descriptions carry over. Update your shell function to the new name.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
