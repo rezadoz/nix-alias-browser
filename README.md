@@ -1,6 +1,7 @@
 # nix-alias-browser
 
-A searchable TUI for the shell aliases in your NixOS and Home Manager config.
+A searchable TUI for the shell aliases in your NixOS and Home Manager config,
+plus your git and gh aliases.
 
 <img width="1885" height="962" alt="image" src="https://github.com/user-attachments/assets/970d6483-8c26-43a5-bf8e-3416f78061ad" />
 
@@ -57,6 +58,30 @@ programs.zsh.shellAliases.dl = "cd ~/Downloads";
 
 programs.bash.shellAliases = import ./aliases.nix;
 ```
+
+### git and gh aliases
+
+Git and gh aliases are listed too, as `git co` → `git checkout` and
+`gh pv` → `gh pr view`. A shell alias (`lg = "!git log --graph"`) shows the
+shell command itself (`git log --graph`). They come from two places:
+
+| Option / file                       | From                  |
+| ----------------------------------- | --------------------- |
+| `programs.git.aliases`              | Home Manager          |
+| `programs.git.settings.alias`       | Home Manager ≥ 25.11  |
+| `programs.git.extraConfig.alias`    | Home Manager (older)  |
+| `programs.git.config.alias`         | NixOS                 |
+| `programs.gh.settings.aliases`      | Home Manager          |
+| `git config` `[alias]` section      | system + global git config and their includes |
+| `aliases:` in gh's `config.yml`     | `$GH_CONFIG_DIR`, else `~/.config/gh/config.yml` |
+
+The Nix options are read like `shellAliases` above (nested, dotted, `import`,
+`# --- headers ---` and trailing comments all work). The config files cover
+aliases made with `git config --global alias.…` or `gh alias set`, and the
+files Home Manager and NixOS generate; an alias found in both a Nix file and
+the file generated from it is listed once, under the Nix file. Repo-local
+`.git/config` aliases aren't read. Turn the config-file part off with
+`-native=false`.
 
 In your home directory, hidden directories are skipped except `~/.config`,
 `~/.dotfiles`, `~/.nixos` and a few other usual config locations; so are
@@ -213,7 +238,7 @@ nothing.
 
 | Key              | Action                                        |
 | ---------------- | --------------------------------------------- |
-| type             | filter by alias, command, description, shell  |
+| type             | filter by alias, command, description, shell (or `git`/`gh`) |
 | ↑ ↓ / ctrl+p n   | move                                          |
 | pgup pgdn        | move a page                                   |
 | ctrl+home / end  | first / last                                  |
@@ -230,6 +255,7 @@ nothing.
 | `-dirs`        | `/etc/nixos,~`                     | comma-separated directories to search           |
 | `-depth`       | `5`                                | how many directories deep to search             |
 | `-nix FILE`    |                                    | read this file instead of searching; repeatable |
+| `-native`      | `true`                             | also read git's and gh's own alias config       |
 | `-config FILE` | `~/.config/nix-alias-browser.toml` | where descriptions are kept                     |
 | `-out FILE`    |                                    | write the picked command here, not stdout       |
 | `-sources`     |                                    | list the files and alias counts, then exit      |

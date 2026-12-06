@@ -3,8 +3,10 @@
 //
 // nix-alias-browser searches /etc/nixos and your home directory for .nix files that set
 // shellAliases (NixOS or Home Manager, for bash, zsh, fish, nushell, … or all
-// shells via environment/home.shellAliases) or fish shellAbbrs. The aliases
-// are mirrored into ~/.config/nix-alias-browser.toml, where you can write your own
+// shells via environment/home.shellAliases) or fish shellAbbrs, plus git and gh
+// aliases, both those declared in Nix (programs.git.aliases,
+// programs.gh.settings.aliases, …) and those in git's and gh's own config
+// files. The aliases are mirrored into ~/.config/nix-alias-browser.toml, where you can write your own
 // descriptions. New aliases are picked up automatically on every run.
 //
 //	go run .
@@ -14,6 +16,7 @@
 //	-dirs    comma-separated directories to search (default /etc/nixos,~)
 //	-depth   how many directories deep to search each one (default 5)
 //	-nix     a specific Nix file to read; repeatable; turns off searching
+//	-native  also read git's and gh's own alias config (default true)
 //	-config  path to the alias/description file (default ~/.config/nix-alias-browser.toml)
 //	-out     file to write the picked command to (default: print it on stdout)
 //	-sources list the Nix files nix-alias-browser would read, then exit
@@ -61,6 +64,7 @@ type entry struct {
 	Category    string `toml:"category"`
 	Disabled    bool   `toml:"disabled"` // commented out in the Nix file
 	Shell       string `toml:"shell"`    // "zsh", "bash, zsh", … or "" for every shell
+	Kind        string `toml:"kind"`     // "" for a shell alias, "git" or "gh" for theirs
 	Source      string `toml:"source"`   // the Nix file it came from
 }
 
@@ -218,6 +222,9 @@ func renderStore(entries []entry, sources []string) string {
 		if e.Shell != "" {
 			fmt.Fprintf(&b, "shell       = %s\n", tomlStr(e.Shell))
 		}
+		if e.Kind != "" {
+			fmt.Fprintf(&b, "kind        = %s\n", tomlStr(e.Kind))
+		}
 		fmt.Fprintf(&b, "source      = %s\n", tomlStr(e.Source))
 		if e.Disabled {
 			b.WriteString("disabled    = true\n")
@@ -260,7 +267,7 @@ func syncEntries(parsed, stored []entry) ([]entry, syncStats) {
 	for _, p := range parsed {
 		seen[p.Name] = true
 		if s, ok := old[p.Name]; ok {
-			if s.Command != p.Command || s.Category != p.Category || s.Disabled != p.Disabled || s.Shell != p.Shell {
+			if s.Command != p.Command || s.Category != p.Category || s.Disabled != p.Disabled || s.Shell != p.Shell || s.Kind != p.Kind {
 				st.updated++
 			}
 			if strings.TrimSpace(s.Description) != "" {
@@ -282,17 +289,18 @@ func syncEntries(parsed, stored []entry) ([]entry, syncStats) {
 	return out, st
 }
 
-// load reads the Nix files and nix-alias-browser.toml, merges them, and writes the result
-// back if anything changed. where describes what was searched, for messages.
-// It returns the entries to display and a status message for the header.
-func load(files []string, where, cfgPath string) (entries []entry, msg string, isErr bool) {
+// load reads the Nix files, adds native (git/gh) aliases, merges them with
+// nix-alias-browser.toml, and writes the result back if anything changed.
+// where describes what was searched, for messages. It returns the entries to
+// display and a status message for the header.
+func load(files []string, native []entry, where, cfgPath string) (entries []entry, msg string, isErr bool) {
 	stored, storeErr := readStore(cfgPath)
 	created := storeErr == nil && len(stored) == 0
 
-	if len(files) == 0 {
+	if len(files) == 0 && len(native) == 0 {
 		return stored, fmt.Sprintf("no Nix files with shellAliases found in %s — showing saved list", where), true
 	}
-	parsed, sources, readErr := collectAliases(files)
+	parsed, sources, readErr := collectAliases(files, native)
 	if len(parsed) == 0 {
 		if readErr != nil {
 			return stored, fmt.Sprintf("%v — showing saved list", readErr), true
@@ -465,7 +473,7 @@ func (m *model) applyFilter() {
 		if e.Disabled && !m.showDisabled {
 			continue
 		}
-		hay := strings.ToLower(e.Name + " " + e.Command + " " + e.Description + " " + e.Category + " " + e.Shell)
+		hay := strings.ToLower(e.Name + " " + e.Command + " " + e.Description + " " + e.Category + " " + e.Shell + " " + e.Kind)
 		ok := true
 		for _, t := range terms {
 			if !strings.Contains(hay, t) {
@@ -656,6 +664,9 @@ func (m model) detailView() string {
 	if shell == "" {
 		shell = "all shells"
 	}
+	if e.Kind != "" {
+		shell = e.Kind + " alias"
+	}
 	where := shell
 	if e.Source != "" {
 		where += " · " + e.Source
@@ -761,12 +772,12 @@ func (l *listFlag) String() string     { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error { *l = append(*l, expandHome(v)); return nil }
 
 // printSources shows which files would be read, for checking discovery.
-func printSources(files []string, where string) {
-	if len(files) == 0 {
+func printSources(files []string, native []entry, where string) {
+	if len(files) == 0 && len(native) == 0 {
 		fmt.Printf("no Nix files with shellAliases/shellAbbrs found in %s\n", where)
 		return
 	}
-	entries, _, _ := collectAliases(files)
+	entries, _, _ := collectAliases(files, native)
 	count := map[string]int{}
 	var order []string
 	for _, e := range entries {
@@ -792,6 +803,7 @@ func main() {
 	depth := flag.Int("depth", 5, "how many directories deep to search")
 	cfgPath := flag.String("config", defaultConfigPath(), "nix-alias-browser's alias/description file")
 	outPath := flag.String("out", "", "write the command picked with enter to this file instead of stdout")
+	useNative := flag.Bool("native", true, "also read aliases from git's and gh's own config (git config [alias], gh config.yml)")
 	listSources := flag.Bool("sources", false, "list the Nix files nix-alias-browser reads and how many aliases each has, then exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -812,12 +824,17 @@ func main() {
 		files, where = discoverNixFiles(roots, *depth), strings.Join(roots, ", ")
 	}
 
+	var native []entry
+	if *useNative {
+		native = nativeAliases()
+	}
+
 	if *listSources {
-		printSources(files, where)
+		printSources(files, native, where)
 		return
 	}
 
-	all, status, isErr := load(files, where, *cfgPath)
+	all, status, isErr := load(files, native, where, *cfgPath)
 
 	final, err := tea.NewProgram(newModel(all, *cfgPath, status, isErr), tea.WithAltScreen()).Run()
 	if err != nil {

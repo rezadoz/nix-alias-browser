@@ -11,6 +11,14 @@ package main
 //	programs.{bash,zsh,fish,nushell}.shellAliases (Home Manager)
 //	programs.fish.shellAbbrs            (Home Manager)
 //
+// plus the alias sets of git and gh:
+//
+//	programs.git.aliases                (Home Manager)
+//	programs.git.settings.alias         (Home Manager ≥ 25.11)
+//	programs.git.extraConfig.alias      (Home Manager, older)
+//	programs.git.config.alias           (NixOS)
+//	programs.gh.settings.aliases        (Home Manager)
+//
 // in any of the usual spellings: nested (`programs.zsh = { shellAliases = {`),
 // dotted (`programs.zsh.shellAliases = {`), wrapped (`lib.mkForce {`,
 // `common // {`), one-per-line (`shellAliases.ll = "ls -l";`), or imported
@@ -21,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -133,7 +142,8 @@ func discoverNixFiles(roots []string, maxDepth int) []string {
 }
 
 func mentionsAliases(src string) bool {
-	return strings.Contains(src, "shellAliases") || strings.Contains(src, "shellAbbrs")
+	return strings.Contains(src, "shellAliases") || strings.Contains(src, "shellAbbrs") ||
+		(strings.Contains(src, "alias") && toolWordRe.MatchString(src))
 }
 
 // ---------------------------------------------------------------------------
@@ -142,17 +152,18 @@ func mentionsAliases(src string) bool {
 
 var (
 	// `shellAliases = {`, `programs.zsh.shellAliases = lib.mkForce {`,
-	// `shellAbbrs = common // {`. Group 1: everything before the keyword.
-	blockStartRe = regexp.MustCompile(`^(.*?)\b(?:shellAliases|shellAbbrs)\s*=[^{\n;]*\{`)
+	// `shellAbbrs = common // {`, `programs.git.aliases = {`.
+	// Group 1: everything before the keyword  2: the keyword.
+	blockStartRe = regexp.MustCompile(`^(.*?)\b(` + aliasKeys + `)\s*=[^{\n;]*\{`)
 	// `programs.zsh.shellAliases.ll = "ls -l";`  /  `shellAliases."..." = "cd ..";`
-	//  1: prefix  2: leading '#'  3: quoted name  4: bare name  5: value  6: comment
+	//  1: leading '#'  2: prefix  3: keyword  4: quoted name  5: bare name  6: value  7: comment
 	dottedRe = regexp.MustCompile(
-		`^\s*(#\s*)?(.*?)\b(?:shellAliases|shellAbbrs)\.(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*"((?:[^"\\]|\\.)*)"\s*;\s*(?:#\s*(.*?))?\s*$`)
+		`^\s*(#\s*)?(.*?)\b(` + aliasKeys + `)\.(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*"((?:[^"\\]|\\.)*)"\s*;\s*(?:#\s*(.*?))?\s*$`)
 	// `ll = "ls -l";` anywhere in a line, for one-line blocks
 	//  1: quoted name  2: bare name  3: value
 	inlinePairRe = regexp.MustCompile(`(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*"((?:[^"\\]|\\.)*)"\s*;`)
-	// `shellAliases = import ./aliases.nix;`  1: prefix  2: path
-	importRe = regexp.MustCompile(`^(.*?)\b(?:shellAliases|shellAbbrs)\s*=\s*import\s+(\.{1,2}/[^\s;]+)\s*;`)
+	// `shellAliases = import ./aliases.nix;`  1: prefix  2: keyword  3: path
+	importRe = regexp.MustCompile(`^(.*?)\b(` + aliasKeys + `)\s*=\s*import\s+(\.{1,2}/[^\s;]+)\s*;`)
 	// `programs.zsh = {`, `zsh = lib.mkIf cfg.enable {`, `"programs" = {`
 	attrOpenRe = regexp.MustCompile(`^\s*("[^"]+"|[A-Za-z_][\w'.-]*)\s*=`)
 	// `# --- Git ---`
@@ -162,7 +173,13 @@ var (
 	aliasRe = regexp.MustCompile(
 		`^\s*(#\s*)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*"((?:[^"\\]|\\.)*)"\s*;\s*(?:#\s*(.*?))?\s*$`)
 	strLitRe = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+	// Cheap pre-filter for files that might configure git or gh.
+	toolWordRe = regexp.MustCompile(`\b(?:git|gh)\b`)
 )
+
+// Attribute names that can hold an alias set. "aliases" and "alias" only
+// count under git or gh (see aliasTarget); they mean too many other things.
+const aliasKeys = `shellAliases|shellAbbrs|aliases|alias`
 
 // Shells nix-alias-browser knows by name, as they appear in option paths.
 var knownShells = map[string]string{
@@ -186,6 +203,42 @@ func shellFor(path []string, abbr bool) string {
 		return "fish"
 	}
 	return ""
+}
+
+// toolFor returns "git" or "gh" if the attribute path (outermost first) runs
+// through one of them (`programs.git`, `programs.gh.settings`, …), innermost
+// first, or "" if it doesn't.
+func toolFor(path []string) string {
+	for i := len(path) - 1; i >= 0; i-- {
+		parts := strings.Split(strings.Trim(path[i], `"`), ".")
+		for j := len(parts) - 1; j >= 0; j-- {
+			switch p := strings.Trim(parts[j], `"`); p {
+			case "git", "gh":
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// aliasTarget decides what an alias set named keyword at the given attribute
+// path is: shell aliases (tool "", shell as from shellFor), git or gh aliases
+// (tool "git"/"gh"), or nothing nix-alias-browser knows (ok false), such as
+// `aliases` under some unrelated service.
+func aliasTarget(path []string, keyword string) (shell, tool string, ok bool) {
+	switch keyword {
+	case "shellAliases":
+		return shellFor(path, false), "", true
+	case "shellAbbrs":
+		return shellFor(path, true), "", true
+	}
+	switch tool = toolFor(path); {
+	case tool == "git": // programs.git.aliases, …settings.alias, …config.alias
+		return "", tool, true
+	case tool == "gh" && keyword == "aliases": // programs.gh.settings.aliases
+		return "", tool, true
+	}
+	return "", "", false
 }
 
 // braceDelta returns (#{ - #}) on a line, ignoring string contents and comments.
@@ -227,12 +280,14 @@ func nixUnescape(s string) string {
 type nixImport struct {
 	path  string
 	shell string
+	tool  string
 }
 
 // parseNix extracts aliases (active and commented-out) from every
-// shellAliases/shellAbbrs block in src. With whole set, src is itself an alias
-// set (a file pulled in with `import`) and every line is considered.
-func parseNix(src, source, wholeShell string, whole bool) ([]entry, []nixImport) {
+// shellAliases/shellAbbrs block (and git/gh alias block) in src. With whole
+// set, src is itself an alias set (a file pulled in with `import`) for
+// wholeShell or wholeTool, and every line is considered.
+func parseNix(src, source, wholeShell, wholeTool string, whole bool) ([]entry, []nixImport) {
 	type frame struct {
 		name  string
 		level int // depth of the frame's contents
@@ -243,6 +298,7 @@ func parseNix(src, source, wholeShell string, whole bool) ([]entry, []nixImport)
 		inBlock  = whole
 		blockEnd = -1 // block is over once depth drops to this
 		shell    = wholeShell
+		tool     = wholeTool
 		category string
 		out      []entry
 		imports  []nixImport
@@ -256,6 +312,9 @@ func parseNix(src, source, wholeShell string, whole bool) ([]entry, []nixImport)
 	}
 	add := func(e entry) {
 		e.Shell, e.Source = shell, source
+		if tool != "" {
+			e = toolEntry(tool, e)
+		}
 		out = append(out, e)
 	}
 
@@ -283,8 +342,30 @@ func parseNix(src, source, wholeShell string, whole bool) ([]entry, []nixImport)
 
 		default:
 			trimmed := strings.TrimSpace(line)
-			if m := blockStartRe.FindStringSubmatch(line); m != nil && !strings.HasPrefix(trimmed, "#") {
-				shell = shellFor(path(m[1]), strings.Contains(line, "shellAbbrs"))
+			comment := strings.HasPrefix(trimmed, "#")
+			var (
+				bm, dm, im []string
+				bok, dok   bool
+				bShell     string
+				bTool      string
+			)
+			if bm = blockStartRe.FindStringSubmatch(line); bm != nil && !comment {
+				bShell, bTool, bok = aliasTarget(path(bm[1]), bm[2])
+			} else if dm = dottedRe.FindStringSubmatch(line); dm != nil {
+				bShell, bTool, dok = aliasTarget(path(dm[2]), dm[3])
+			} else if im = importRe.FindStringSubmatch(line); im != nil && !comment {
+				if s, t, ok := aliasTarget(path(im[1]), im[2]); ok {
+					imports = append(imports, nixImport{
+						path:  filepath.Join(filepath.Dir(source), im[3]),
+						shell: s,
+						tool:  t,
+					})
+				}
+			}
+			switch {
+			case bok:
+				m := bm
+				shell, tool = bShell, bTool
 				if delta > 0 {
 					// The block's own brace is the last one opened on this line
 					// (`programs.zsh = { shellAliases = {` opens two).
@@ -300,22 +381,18 @@ func parseNix(src, source, wholeShell string, whole bool) ([]entry, []nixImport)
 						add(entry{Name: name, Command: nixUnescape(p[3])})
 					}
 				}
-			} else if m := dottedRe.FindStringSubmatch(line); m != nil {
-				name := m[3]
+			case dok:
+				m := dm
+				name := m[4]
 				if name == "" {
-					name = m[4]
+					name = m[5]
 				}
-				shell = shellFor(path(m[2]), strings.Contains(line, "shellAbbrs"))
+				shell, tool = bShell, bTool
 				add(entry{
 					Name:        name,
-					Command:     nixUnescape(m[5]),
-					Description: strings.TrimSpace(m[6]),
+					Command:     nixUnescape(m[6]),
+					Description: strings.TrimSpace(m[7]),
 					Disabled:    strings.TrimSpace(m[1]) != "",
-				})
-			} else if m := importRe.FindStringSubmatch(line); m != nil && !strings.HasPrefix(trimmed, "#") {
-				imports = append(imports, nixImport{
-					path:  filepath.Join(filepath.Dir(source), m[2]),
-					shell: shellFor(path(m[1]), strings.Contains(line, "shellAbbrs")),
 				})
 			}
 		}
@@ -337,11 +414,14 @@ func parseNix(src, source, wholeShell string, whole bool) ([]entry, []nixImport)
 	return out, imports
 }
 
-// collectAliases parses every file (and anything they import) and merges the
+// collectAliases parses every file (and anything they import), then adds the
+// extra entries (git's and gh's own aliases, see native.go), and merges the
 // results by alias name. The same alias defined identically for several
 // shells becomes one entry listing all of them; otherwise the first file wins,
-// except that an active definition beats a commented-out one.
-func collectAliases(files []string) ([]entry, []string, error) {
+// except that an active definition beats a commented-out one. Nix files come
+// first, so an alias declared in Nix and also present in the config file Nix
+// generated from it is reported under the Nix file.
+func collectAliases(files []string, extra []entry) ([]entry, []string, error) {
 	var (
 		out     []entry
 		index   = map[string]int{}
@@ -367,8 +447,8 @@ func collectAliases(files []string) ([]entry, []string, error) {
 	}
 
 	type job struct {
-		path, shell string
-		whole       bool
+		path, shell, tool string
+		whole             bool
 	}
 	queue := make([]job, 0, len(files))
 	for _, f := range files {
@@ -391,7 +471,7 @@ func collectAliases(files []string) ([]entry, []string, error) {
 			lastErr = err
 			continue
 		}
-		entries, imports := parseNix(string(src), j.path, j.shell, j.whole)
+		entries, imports := parseNix(string(src), j.path, j.shell, j.tool, j.whole)
 		for _, e := range entries {
 			merge(e)
 		}
@@ -399,7 +479,14 @@ func collectAliases(files []string) ([]entry, []string, error) {
 			used = append(used, j.path)
 		}
 		for _, im := range imports {
-			queue = append(queue, job{path: im.path, shell: im.shell, whole: true})
+			queue = append(queue, job{path: im.path, shell: im.shell, tool: im.tool, whole: true})
+		}
+	}
+
+	for _, e := range extra {
+		merge(e)
+		if !slices.Contains(used, e.Source) {
+			used = append(used, e.Source)
 		}
 	}
 	return out, used, lastErr
