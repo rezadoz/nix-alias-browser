@@ -2,6 +2,9 @@
 
 A searchable TUI for the shell aliases in your NixOS and Home Manager config.
 
+<img width="1885" height="962" alt="image" src="https://github.com/user-attachments/assets/970d6483-8c26-43a5-bf8e-3416f78061ad" />
+
+
 You wrote dozens of `shellAliases` months ago and can't remember half of them.
 nix-alias-browser finds them in your `.nix` files, lists each alias with its command and a
 description you can write yourself, and lets you pick one by typing a few
