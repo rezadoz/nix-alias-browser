@@ -233,7 +233,20 @@ func renderStore(entries []entry, sources []string) string {
 	return b.String()
 }
 
+// writeIfChanged replaces path's contents with content, atomically. A symlink
+// at path (into a dotfiles repo, say) is followed and the file it points to is
+// written, rather than the link being replaced by a plain file. A link into
+// the Nix store fails to write instead of being clobbered.
 func writeIfChanged(path, content string) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	} else if link, err := os.Readlink(path); err == nil {
+		// A dangling link: create the file it points to.
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(filepath.Dir(path), link)
+		}
+		path = link
+	}
 	if old, err := os.ReadFile(path); err == nil && string(old) == content {
 		return nil
 	}
