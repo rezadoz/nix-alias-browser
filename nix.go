@@ -172,7 +172,16 @@ var (
 	//  1: leading '#' (disabled)  2: quoted name  3: bare name  4: value  5: trailing comment
 	aliasRe = regexp.MustCompile(
 		`^\s*(#\s*)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*"((?:[^"\\]|\\.)*)"\s*;\s*(?:#\s*(.*?))?\s*$`)
-	strLitRe = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+	// `gco = {` inside an abbreviation block: Home Manager's attribute-set form
+	// of a fish abbreviation (`gco = { expansion = "git checkout"; … };`).
+	//  1: leading '#'  2: quoted name  3: bare name  4: rest of the line
+	nestedOpenRe = regexp.MustCompile(`^\s*(#\s*)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_'-]*))\s*=\s*\{(.*)$`)
+	// `expansion = "git checkout";`  1: value
+	expansionRe = regexp.MustCompile(`\bexpansion\s*=\s*"((?:[^"\\]|\\.)*)"`)
+	// Attribute names in the text before an alias keyword
+	// (`programs.zsh = { ` → programs, zsh), after dropping string values.
+	attrTokenRe = regexp.MustCompile(`"[^"]*"|[A-Za-z_][\w'-]*`)
+	strValueRe  = regexp.MustCompile(`=\s*"(?:[^"\\]|\\.)*"`)
 	// Cheap pre-filter for files that might configure git or gh.
 	toolWordRe = regexp.MustCompile(`\b(?:git|gh)\b`)
 )
@@ -241,13 +250,68 @@ func aliasTarget(path []string, keyword string) (shell, tool string, ok bool) {
 	return "", "", false
 }
 
-// braceDelta returns (#{ - #}) on a line, ignoring string contents and comments.
-func braceDelta(line string) int {
-	line = strLitRe.ReplaceAllString(line, `""`)
-	if i := strings.Index(line, "#"); i >= 0 {
-		line = line[:i]
+// nixScanner counts braces line by line, skipping string contents (double-
+// quoted and indented strings, both of which can span lines) and comments
+// (# and /* … */). Shell code in an indented string, such as a parameter
+// expansion with # in it or a function's opening brace, must not count.
+type nixScanner struct {
+	inStr      bool // inside "…"
+	inIndented bool // inside ''…''
+	inComment  bool // inside /* … */
+}
+
+// open reports whether the scanner is inside a string or comment, so the
+// next line doesn't start as Nix code.
+func (s *nixScanner) open() bool { return s.inStr || s.inIndented || s.inComment }
+
+// delta returns (#{ - #}) on line, outside strings and comments.
+func (s *nixScanner) delta(line string) int {
+	n := 0
+	at := func(i int, c byte) bool { return i < len(line) && line[i] == c }
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case s.inComment:
+			if c == '*' && at(i+1, '/') {
+				s.inComment = false
+				i++
+			}
+		case s.inStr:
+			switch c {
+			case '\\':
+				i++
+			case '"':
+				s.inStr = false
+			}
+		case s.inIndented:
+			if c == '\'' && at(i+1, '\'') {
+				if at(i+2, '\'') || at(i+2, '$') || at(i+2, '\\') {
+					i += 2 // ''' ''$ ''\ are escapes, not the end
+				} else {
+					s.inIndented = false
+					i++
+				}
+			}
+		default:
+			switch {
+			case c == '#':
+				return n
+			case c == '"':
+				s.inStr = true
+			case c == '\'' && at(i+1, '\''):
+				s.inIndented = true
+				i++
+			case c == '/' && at(i+1, '*'):
+				s.inComment = true
+				i++
+			case c == '{':
+				n++
+			case c == '}':
+				n--
+			}
+		}
 	}
-	return strings.Count(line, "{") - strings.Count(line, "}")
+	return n
 }
 
 func nixUnescape(s string) string {
@@ -286,13 +350,15 @@ type nixImport struct {
 // parseNix extracts aliases (active and commented-out) from every
 // shellAliases/shellAbbrs block (and git/gh alias block) in src. With whole
 // set, src is itself an alias set (a file pulled in with `import`) for
-// wholeShell or wholeTool, and every line is considered.
+// wholeShell or wholeTool, and every line of its outermost attribute set is
+// considered.
 func parseNix(src, source, wholeShell, wholeTool string, whole bool) ([]entry, []nixImport) {
 	type frame struct {
 		name  string
 		level int // depth of the frame's contents
 	}
 	var (
+		sc       nixScanner
 		stack    []frame
 		depth    int
 		inBlock  = whole
@@ -300,15 +366,22 @@ func parseNix(src, source, wholeShell, wholeTool string, whole bool) ([]entry, [
 		shell    = wholeShell
 		tool     = wholeTool
 		category string
+		pending  *entry // `gco = {` seen in the block; waiting for its expansion
 		out      []entry
 		imports  []nixImport
 	)
+	if whole {
+		// The aliases are the outermost set's attributes (depth 1), not
+		// `let` bindings (depth 0) or anything nested deeper.
+		blockEnd = 0
+	}
 	path := func(extra string) []string {
-		p := make([]string, 0, len(stack)+1)
+		p := make([]string, 0, len(stack)+2)
 		for _, f := range stack {
 			p = append(p, f.name)
 		}
-		return append(p, extra)
+		// `programs.zsh = { ` → programs, zsh
+		return append(p, attrTokenRe.FindAllString(strValueRe.ReplaceAllString(extra, ""), -1)...)
 	}
 	add := func(e entry) {
 		e.Shell, e.Source = shell, source
@@ -317,13 +390,39 @@ func parseNix(src, source, wholeShell, wholeTool string, whole bool) ([]entry, [
 		}
 		out = append(out, e)
 	}
+	// pairs adds the `name = "command";` pairs written on one line.
+	pairs := func(rest string) {
+		for _, p := range inlinePairRe.FindAllStringSubmatch(rest, -1) {
+			name := p[1]
+			if name == "" {
+				name = p[2]
+			}
+			add(entry{Name: name, Command: nixUnescape(p[3]), Category: category})
+		}
+	}
 
 	for _, line := range strings.Split(src, "\n") {
-		delta := braceDelta(line)
+		inString := sc.open() // line starts inside a string or comment
+		delta := sc.delta(line)
 		before := depth
 
 		switch {
-		case inBlock:
+		case inString, strings.HasPrefix(strings.TrimSpace(line), "/*"):
+			// Text of an ''…'' string (shell code in initExtra, say) or a
+			// block comment: not Nix.
+
+		case inBlock && before == blockEnd+2 && pending != nil:
+			// Inside `gco = { … };`
+			if m := expansionRe.FindStringSubmatch(line); m != nil {
+				pending.Command = nixUnescape(m[1])
+				add(*pending)
+				pending = nil
+			}
+
+		case inBlock && before == blockEnd+1:
+			// Only the block's own attributes are aliases; anything nested
+			// deeper is part of one of them.
+			pending = nil
 			if m := headerRe.FindStringSubmatch(line); m != nil {
 				category = m[1]
 			} else if m := aliasRe.FindStringSubmatch(line); m != nil {
@@ -338,7 +437,28 @@ func parseNix(src, source, wholeShell, wholeTool string, whole bool) ([]entry, [
 					Category:    category,
 					Disabled:    strings.TrimSpace(m[1]) != "",
 				})
+			} else if m := nestedOpenRe.FindStringSubmatch(line); m != nil && delta >= 0 {
+				name := m[2]
+				if name == "" {
+					name = m[3]
+				}
+				e := entry{Name: name, Category: category, Disabled: strings.TrimSpace(m[1]) != ""}
+				if x := expansionRe.FindStringSubmatch(m[4]); x != nil {
+					// One line: `gco = { expansion = "git checkout"; };`
+					e.Command = nixUnescape(x[1])
+					add(e)
+				} else if delta > 0 {
+					pending = &e
+				}
 			}
+
+		case whole && before == 0 && delta == 0 && strings.Contains(line, "{"):
+			// An imported set on one line: `{ co = "checkout"; lg = "log"; }`
+			pairs(line)
+
+		case inBlock:
+			// Deeper inside the block, in something other than `gco = {`,
+			// or outside the set in an imported file.
 
 		default:
 			trimmed := strings.TrimSpace(line)
@@ -366,20 +486,19 @@ func parseNix(src, source, wholeShell, wholeTool string, whole bool) ([]entry, [
 			case bok:
 				m := bm
 				shell, tool = bShell, bTool
+				rest := line[len(m[0]):]
+				category, pending = "", nil
 				if delta > 0 {
 					// The block's own brace is the last one opened on this line
 					// (`programs.zsh = { shellAliases = {` opens two).
-					inBlock, blockEnd, category = true, before+delta-1, ""
+					inBlock, blockEnd = true, before+delta-1
+					// Pairs after the brace: `shellAliases = { ll = "ls -l";`
+					if !strings.Contains(rest, "{") {
+						pairs(rest)
+					}
 				} else {
 					// One-line block: `home.shellAliases = { hm = "…"; };`
-					rest := line[len(m[0]):]
-					for _, p := range inlinePairRe.FindAllStringSubmatch(rest, -1) {
-						name := p[1]
-						if name == "" {
-							name = p[2]
-						}
-						add(entry{Name: name, Command: nixUnescape(p[3])})
-					}
+					pairs(rest)
 				}
 			case dok:
 				m := dm
@@ -398,7 +517,7 @@ func parseNix(src, source, wholeShell, wholeTool string, whole bool) ([]entry, [
 		}
 
 		// Track the attribute path (programs → zsh → …) for shellFor.
-		if delta > 0 && !inBlock {
+		if delta > 0 && !inBlock && !inString {
 			if m := attrOpenRe.FindStringSubmatch(line); m != nil {
 				stack = append(stack, frame{name: m[1], level: before + 1})
 			}
