@@ -214,6 +214,11 @@ programs.fish.interactiveShellInit = ''
 '';
 ```
 
+Inside a Nix `''…''` string, `${` starts a Nix interpolation, so escape every
+shell `${` as `''${`. In the bash widget above that's
+`READLINE_POINT=''${#READLINE_LINE}`; without it the rebuild fails with an
+evaluation error.
+
 ## Descriptions
 
 nix-alias-browser keeps its list in `~/.config/nix-alias-browser.toml` and syncs it with your Nix
